@@ -1350,7 +1350,7 @@ const SYNC_TS_KEY = 'makzani_sync_ts';
 const FB = { apiKey: 'AIzaSyAa6oRZU-neKBrhZvPlSReO64NadjXWcyM', authDomain: 'albatal-makhzani.firebaseapp.com', projectId: 'albatal-makhzani', storageBucket: 'albatal-makhzani.firebasestorage.app', messagingSenderId: '120431734520', appId: '1:120431734520:web:a5805fd32db8515f00d50d' };
 
 let SYNC = { on: false, code: '', status: 'off', lastAt: 0, err: '' };
-let syncMeta = {}, syncBase = {}, syncUnsub = null, syncDb = null, syncFs = null, syncReady = false;
+let syncMeta = {}, syncBase = {}, syncKnown = {}, syncUnsub = null, syncDb = null, syncFs = null, syncReady = false;
 let syncPendingRender = false;
 let syncMock = (function () { try { const p = new URLSearchParams(location.search).get('mock'); return p ? p.replace(/\/$/, '') : ''; } catch (e) { return ''; } })();
 let syncTimer = null;
@@ -1375,6 +1375,23 @@ function syncCollect() {
   return out;
 }
 function syncPersistLocal() { try { localStorage.setItem(KEY, JSON.stringify(db)); storageOK = true; } catch (e) { storageOK = false; } }
+/* ---- طابور الحركات اللي مستنية النت (أوفلاين) ---- */
+const SYNC_Q_KEY = 'makzani_sync_q';
+let syncQueue = [];
+function syncLoadQueue() { try { syncQueue = JSON.parse(localStorage.getItem(SYNC_Q_KEY) || '[]') || []; } catch (e) { syncQueue = []; } }
+function syncSaveQueue() { try { localStorage.setItem(SYNC_Q_KEY, JSON.stringify(syncQueue)); } catch (e) { } }
+function syncEnqueue(items) {
+  (items || []).forEach(it => { const i = syncQueue.findIndex(q => q.k === it.k); if (i >= 0) syncQueue[i] = it; else syncQueue.push(it); });
+  if (syncQueue.length > 3000) syncQueue = syncQueue.slice(-3000);
+  syncSaveQueue();
+}
+async function syncFlushQueue() {
+  if (!syncQueue.length) return;
+  if (!syncReady) { syncStart(); return; }
+  const items = syncQueue.filter(it => (it.ts || 0) >= (syncMeta[it.k] || 0));
+  syncQueue = []; syncSaveQueue();
+  if (items.length) await syncPush(items);
+}
 function syncSafeRender() {
   const ae = document.activeElement;
   if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) { syncPendingRender = true; return; }
@@ -1385,28 +1402,32 @@ document.addEventListener('blur', function () { if (syncPendingRender) { syncPen
 /* بعد أي حفظ محلي: ابعت اللي اتغير */
 function syncQtyOf(json) { try { const o = JSON.parse(json || 'null'); return o && typeof o.qty === 'number' ? o.qty : 0; } catch (e) { return 0; } }
 function syncAfterSave() {
-  if (!SYNC.on || !syncReady) return;
+  if (!SYNC.on) return;
   const cur = syncCollect(), now = Date.now(), batch = [];
   Object.keys(cur).forEach(k => {
     const j = syncJson(cur[k].data);
     if (syncBase[k] !== j) {
       const dq = cur[k].c === 'items' ? (Number(cur[k].data.qty) || 0) - syncQtyOf(syncBase[k]) : 0;
       syncMeta[k] = now; syncBase[k] = j;
-      batch.push({ k: k, c: cur[k].c, id: cur[k].id, ts: now, data: cur[k].data, dq: dq, del: false });
+      batch.push({ k: k, c: cur[k].c, id: cur[k].id, ts: now, data: cur[k].data, dq: dq, fresh: !syncKnown[k], del: false });
     }
   });
   Object.keys(syncBase).forEach(k => {
     if (!cur[k]) { syncMeta[k] = now; const p = k.split(':'); batch.push({ k: k, c: p[0], id: p[1], ts: now, del: true }); delete syncBase[k]; }
   });
   syncSaveMeta();
-  if (batch.length) syncPush(batch);
+  if (batch.length) { if (syncReady) syncPush(batch); else syncEnqueue(batch); }
 }
 
 /* تطبيق تغيير جاي من جهاز تاني */
 function syncApply(rec) {
   if (!db) blank();
   const k = rec.c + ':' + rec.id;
-  if ((rec.ts || 0) <= (syncMeta[k] || 0)) return false;
+  if (rec.c === 'items') {
+    /* الكمية بتيجي من السيرفر كرقم نهائي، ومش بنستبدل تعديل محلي لسه ما اتبعتش */
+    if (syncQueue.some(function (q) { return q.k === k; })) return false;
+  } else if ((rec.ts || 0) <= (syncMeta[k] || 0)) return false;
+  if (rec.c !== 'items' && !rec.del && syncBase[k] && syncBase[k] === syncJson(rec.data)) { syncMeta[k] = rec.ts; return false; }
   if (rec.del) {
     if (rec.c === 'settings' || rec.c === 'counters') return false;
     const arr = db[rec.c] || (db[rec.c] = []);
@@ -1419,15 +1440,18 @@ function syncApply(rec) {
     else {
       const arr = db[rec.c] || (db[rec.c] = []);
       const i = arr.findIndex(r => r.id === rec.id);
-      if (rec.c === 'items' && typeof rec.dq === 'number') {
-        if (i >= 0) { const nq = (Number(arr[i].qty) || 0) + rec.dq; arr[i] = Object.assign({}, rec.data, { qty: Math.round(nq * 1000) / 1000 }); }
-        else { arr.push(Object.assign({}, rec.data, { qty: Math.round((Number(rec.data.qty) || 0) * 1000) / 1000 })); }
+      if (rec.c === 'items') {
+        const base = Object.assign({}, rec.data || {});
+        const abs = (typeof rec.qty === 'number') ? rec.qty : Number(base.qty);
+        if (isFinite(abs)) base.qty = Math.round(abs * 1000) / 1000;
+        if (i >= 0) arr[i] = Object.assign({}, arr[i], base); else arr.push(base);
+        syncKnown[k] = true;
       } else if (i >= 0) arr[i] = rec.data; else arr.push(rec.data);
     }
     const cur2 = (db[rec.c] || []).find ? (db[rec.c] || []).find(r => r.id === rec.id) : null;
     syncBase[k] = syncJson(rec.c === 'items' && cur2 ? cur2 : rec.data);
   }
-  syncMeta[k] = rec.ts;
+  syncMeta[k] = Math.max(rec.ts || 0, syncMeta[k] || 0);
   return true;
 }
 
@@ -1447,6 +1471,7 @@ async function syncStart() {
   if (!SYNC.on || !SYNC.code) return;
   if (!syncMock && (!FB.apiKey || FB.apiKey.indexOf('__FB') === 0)) { SYNC.status = 'noconfig'; return; }
   SYNC.status = 'connecting'; SYNC.err = '';
+  try { if (db && !syncReady) syncPrime(false); } catch (e) { }
   if (syncMock) { syncStartMock(); return; }
   try {
     const appMod = await import('https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js');
@@ -1459,15 +1484,16 @@ async function syncStart() {
     syncUnsub = fsMod.onSnapshot(col, snap => {
       const seen = {}, seenQty = {};
       let changed = false;
-      snap.docs.forEach(d => { const v = d.data(); if (v && v.c) { seen[v.c + ':' + v.id] = v.ts || 0; if (v.data && typeof v.data.qty === 'number') seenQty[v.c + ':' + v.id] = v.data.qty; } });
+      snap.docs.forEach(d => { const v = d.data(); if (v && v.c) { seen[v.c + ':' + v.id] = v.ts || 0; if (typeof v.qty === 'number') seenQty[v.c + ':' + v.id] = v.qty; else if (v.data && typeof v.data.qty === 'number') seenQty[v.c + ':' + v.id] = v.data.qty; } });
       snap.docChanges().forEach(ch => {
         const v = ch.doc.data();
-        if (v && v.c && syncApply({ c: v.c, id: v.id, ts: v.ts || 0, del: !!v.del, dq: v.dq, data: v.data })) changed = true;
+        if (v && v.c && syncApply({ c: v.c, id: v.id, ts: v.ts || 0, del: !!v.del, dq: v.dq, qty: v.qty, data: v.data })) changed = true;
       });
       if (changed) { syncPersistLocal(); syncSafeRender(); }
       if (first) {
         first = false; syncReady = true; SYNC.status = 'live';
         syncInitialPush(seen, seenQty);
+        if (syncQueue.length) setTimeout(syncFlushQueue, 300);
         syncSafeRender();
       }
     }, err => { SYNC.status = 'error'; SYNC.err = (err && err.message) || 'خطأ في الاتصال'; syncSafeRender(); });
@@ -1483,10 +1509,11 @@ function syncInitialPush(seen, seenQty) {
     const remoteTs = seen[k];
     if (remoteTs === undefined || (syncMeta[k] || 0) > remoteTs) {
       syncMeta[k] = Math.max(now, remoteTs || 0);
-      const dqInit = cur[k].c === 'items' ? (Number(cur[k].data.qty) || 0) - (seenQty[k] === undefined ? 0 : Number(seenQty[k]) || 0) : 0;
-      batch.push({ k: k, c: cur[k].c, id: cur[k].id, ts: syncMeta[k], data: cur[k].data, dq: dqInit, del: false });
+      const dqInit = 0; /* عند الاتصال مبنبعتش فرق كمية: السيرفر هو الأصل، والتعديلات المحلية بتتبعت من الطابور */
+      batch.push({ k: k, c: cur[k].c, id: cur[k].id, ts: syncMeta[k], data: cur[k].data, dq: dqInit, fresh: !syncKnown[k], del: false });
     }
     syncBase[k] = syncJson(cur[k].data);
+    if (remoteTs !== undefined) syncKnown[k] = true;
   });
   syncSaveMeta();
   if (batch.length) syncPush(batch);
@@ -1501,13 +1528,25 @@ async function syncPush(items) {
       const b = syncFs.writeBatch(syncDb);
       part.forEach(it => {
         const ref = syncFs.doc(syncDb, 'wh', SYNC.code, 'rec', it.k);
-        b.set(ref, it.del ? { c: it.c, id: it.id, ts: it.ts, del: true } : { c: it.c, id: it.id, ts: it.ts, dq: (typeof it.dq === 'number' ? it.dq : 0), data: it.data });
+        if (it.del) { b.set(ref, { c: it.c, id: it.id, ts: it.ts, del: true }); return; }
+        if (it.c === 'items') {
+          const d2 = Object.assign({}, it.data); const abs = Number(d2.qty) || 0; delete d2.qty;
+          const doc = { c: 'items', id: it.id, ts: it.ts, data: d2, del: false };
+          if (it.fresh || syncKnown[it.k] !== true) doc.qty = abs;
+          else doc.qty = syncFs.increment(typeof it.dq === 'number' ? it.dq : 0);
+          b.set(ref, doc, { merge: true });
+          return;
+        }
+        b.set(ref, { c: it.c, id: it.id, ts: it.ts, data: it.data, del: false });
       });
       await b.commit();
     }
     SYNC.lastAt = Date.now(); SYNC.status = 'live'; SYNC.err = '';
+    if (syncQueue.length) setTimeout(syncFlushQueue, 1500);
   } catch (e) {
-    SYNC.status = 'error'; SYNC.err = String((e && e.message) || e);
+    syncEnqueue(items);
+    SYNC.status = navigator.onLine === false ? 'offline' : 'error';
+    SYNC.err = String((e && e.message) || e);
     syncSafeRender();
   }
 }
@@ -1527,9 +1566,9 @@ function syncStartMock() {
       const r = await fetch(syncMock + '/list?code=' + encodeURIComponent(SYNC.code));
       const rows = await r.json();
       let changed = false;
-      (rows || []).forEach(v => { seen[v.c + ':' + v.id] = v.ts || 0; if (syncApply({ c: v.c, id: v.id, ts: v.ts || 0, del: !!v.del, dq: v.dq, data: v.data })) changed = true; });
+      (rows || []).forEach(v => { seen[v.c + ':' + v.id] = v.ts || 0; if (syncApply({ c: v.c, id: v.id, ts: v.ts || 0, del: !!v.del, dq: v.dq, qty: v.qty, data: v.data })) changed = true; });
       if (changed) { syncPersistLocal(); syncSafeRender(); }
-      if (!syncReady) { syncReady = true; SYNC.status = 'live'; syncInitialPush(seen); syncSafeRender(); }
+      if (!syncReady) { syncReady = true; SYNC.status = 'live'; syncInitialPush(seen); if (syncQueue.length) setTimeout(syncFlushQueue, 300); syncSafeRender(); }
     } catch (e) { SYNC.status = 'error'; SYNC.err = String((e && e.message) || e); }
   };
   if (syncTimer) clearInterval(syncTimer);
@@ -1537,9 +1576,15 @@ function syncStartMock() {
 }
 async function syncPushMock(items) {
   try {
-    await fetch(syncMock + '/put', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: SYNC.code, records: items }) });
-    SYNC.lastAt = Date.now(); SYNC.status = 'live';
-  } catch (e) { SYNC.status = 'error'; SYNC.err = String((e && e.message) || e); }
+    const r = await fetch(syncMock + '/put', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: SYNC.code, records: items.map(function (it) { if (it.c === 'items' && !it.del) { const d2 = Object.assign({}, it.data); const abs = Number(d2.qty) || 0; delete d2.qty; return { k: it.k, c: it.c, id: it.id, ts: it.ts, data: d2, qty: (it.fresh || syncKnown[it.k] !== true) ? abs : undefined, inc: (it.fresh || syncKnown[it.k] !== true) ? undefined : (typeof it.dq === 'number' ? it.dq : 0), del: false }; } return it; }) }) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    SYNC.lastAt = Date.now(); SYNC.status = 'live'; SYNC.err = '';
+    if (syncQueue.length) setTimeout(syncFlushQueue, 800);
+  } catch (e) {
+    syncEnqueue(items);
+    SYNC.status = navigator.onLine === false ? 'offline' : 'error';
+    SYNC.err = String((e && e.message) || e);
+  }
 }
 
 function syncStop() {
@@ -1549,14 +1594,29 @@ function syncStop() {
 }
 function syncStatusText() {
   if (!SYNC.on) return 'مقفولة';
+  if (syncQueue.length && SYNC.status === 'offline') return 'بدون إنترنت — ' + syncQueue.length + ' حركة محفوظة على الجهاز وهتتبعت لوحدها لما النت يرجع';
+  if (syncQueue.length) return 'متصلة — في ' + syncQueue.length + ' حركة بانتظار الإرسال';
   if (SYNC.status === 'live') return 'متصلة — آخر تحديث ' + (SYNC.lastAt ? fmtDate(new Date(SYNC.lastAt).toISOString()) : 'الآن');
+  if (SYNC.status === 'offline') return 'بدون إنترنت — الشغل بيتحفظ على الجهاز وهيتزامن لما النت يرجع';
   if (SYNC.status === 'connecting') return 'جاري الاتصال…';
   if (SYNC.status === 'noconfig') return 'السيرفر مش متفعل';
   if (SYNC.status === 'error') return 'مشكلة في الاتصال' + (SYNC.err ? ': ' + SYNC.err : '');
   return 'متوقفة';
 }
 
+window.addEventListener('online', function () {
+  if (!SYNC.on) return;
+  SYNC.status = syncReady ? 'live' : 'connecting'; syncSafeRender();
+  if (syncReady) syncFlushQueue(); else syncStart();
+});
+window.addEventListener('offline', function () {
+  if (!SYNC.on) return;
+  SYNC.status = 'offline'; syncSafeRender();
+});
+setInterval(function () { if (SYNC.on && syncQueue.length && navigator.onLine !== false) syncFlushQueue(); }, 20000);
+
 syncLoadCfg();
+syncLoadQueue();
 if (SYNC.on) syncStart();
 
 </script>
