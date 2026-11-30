@@ -343,6 +343,7 @@ function topBar(v) {
     ${back ? `<button class="icon-btn" data-act="back" aria-label="رجوع">${ICON.back}</button>` : `<div class="logo">م</div>`}
     <div><div class="brand-name">${esc(titles[v] || db.settings.company)}</div><div class="brand-sub">${esc(sub)}</div></div>
     <div class="top-actions">
+      <button class="icon-btn" data-act="authLogout" aria-label="خروج من الحساب" title="خروج من الحساب">${ICON.out}</button>
       <button class="icon-btn" data-act="go" data-v="settings" aria-label="الإعدادات">${ICON.gear}</button>
     </div>
   </div></header>`;
@@ -738,6 +739,11 @@ function settingsView() {
     <div class="field"><label>اسم المستخدم للموظف الجديد</label><input id="st-user" dir="ltr" placeholder="مثال: ahmed"></div>
     <div class="field"><label>كلمة السر</label><input id="st-pass" type="password" dir="ltr" placeholder="6 حروف على الأقل"></div>
     <button class="btn primary block" data-act="authAddStaff">إنشاء حساب</button>
+    <hr class="sep">
+    <div class="field"><label>اطلب كلمة السر كل مرة يفتح البرنامج</label>
+      <button class="btn ${lockAlways() ? 'primary' : 'ghost'} block" data-act="toggleLockAlways">${lockAlways() ? 'مفعّل — هيطلب كلمة السر كل مرة' : 'مقفول — البرنامج بيفضل مفتوح بعد أول دخول'}</button>
+    </div>
+    <p class="note" style="margin-bottom:0">لو فعّلتها، كل مرة تفتح البرنامج هيطلب كلمة السر. محتاج نت وقت الفتح في الحالة دي.</p>
     <hr class="sep">
     <button class="btn ghost block" data-act="authLogout">خروج من الحساب</button>
   </div>` : ''}
@@ -1249,6 +1255,8 @@ document.addEventListener('click', ev => {
     case 'authLogin': { authLogin(); break; }
     case 'authLogout': { authLogout(); break; }
     case 'authSignup': { authSignup(); break; }
+    case 'authReentry': { authReentry(); break; }
+    case 'toggleLockAlways': { setLockAlways(!lockAlways()); render(); break; }
     case 'authSetupToggle': { authSetup = !authSetup; authErr = ''; render(); break; }
     case 'authAddStaff': { authAddStaff(); break; }
     case 'exportJson': {
@@ -1644,6 +1652,10 @@ if (SYNC.on) syncStart();
 window.AUTH_STATE = 'checking';
 const AUTH_MAIL = '@albatal.app';
 const AUTH_KEY = 'makzani_auth_ok';
+const LOCK_KEY = 'makzani_lock_each_open';
+let authUnlocked = false;
+function lockAlways() { try { return localStorage.getItem(LOCK_KEY) === '1'; } catch (e) { return false; } }
+function setLockAlways(v) { try { localStorage.setItem(LOCK_KEY, v ? '1' : '0'); } catch (e) { } }
 let authMod = null, authObj = null, authUser = null, authErr = '', authBusy = false, authSetup = false;
 
 function authEmail(u) { return String(u || '').trim().toLowerCase().replace(/\s+/g, '') + AUTH_MAIL; }
@@ -1653,6 +1665,20 @@ function authForget() { try { localStorage.removeItem(AUTH_KEY); } catch (e) { }
 
 function lockView() {
   const err = authErr ? '<p class="note" style="color:#dc2626">' + esc(authErr) + '</p>' : '';
+  if (window.AUTH_STATE === 'locked') {
+    return `
+    <div style="min-height:100vh;display:grid;place-items:center;padding:18px">
+      <div class="card" style="max-width:380px;width:100%">
+        <div class="card-head"><h3>كلمة السر</h3></div>
+        <p class="note" style="margin-top:0">البرنامج مظبوط إنه يطلب كلمة السر كل مرة. اكتبها عشان تدخل${authUser ? ' (' + esc(String(authUser.email || '').replace(AUTH_MAIL, '')) + ')' : ''}.</p>
+        <div class="field"><label>كلمة السر</label><input id="l-pass" type="password" dir="ltr" autocomplete="current-password" data-autofocus></div>
+        ${err}
+        <button class="btn primary block" data-act="authReentry" ${authBusy ? 'disabled' : ''}>${authBusy ? 'جاري التحقق…' : 'دخول'}</button>
+        <hr class="sep">
+        <button class="btn ghost block" data-act="authLogout">خروج ودخول بحساب تاني</button>
+      </div>
+    </div>`;
+  }
   return `
   <div style="min-height:100vh;display:grid;place-items:center;padding:18px">
     <div class="card" style="max-width:380px;width:100%">
@@ -1686,7 +1712,11 @@ async function authBoot() {
     authObj = authMod.getAuth(app);
     authMod.onAuthStateChanged(authObj, function (u) {
       authUser = u || null;
-      if (u) { window.AUTH_STATE = 'in'; authRemember(u.email || ''); if (typeof SYNC !== 'undefined' && SYNC.on) { try { syncStart(); } catch (e) { } } }
+      if (u) {
+        authRemember(u.email || '');
+        if (lockAlways() && !authUnlocked) { window.AUTH_STATE = 'locked'; }
+        else { window.AUTH_STATE = 'in'; authUnlocked = true; if (typeof SYNC !== 'undefined' && SYNC.on) { try { syncStart(); } catch (e) { } } }
+      }
       else if (authSaved() && navigator.onLine === false) { window.AUTH_STATE = 'in'; }
       else { window.AUTH_STATE = 'out'; }
       render();
@@ -1721,9 +1751,20 @@ async function authSignup() {
     render();
   }
 }
+async function authReentry() {
+  const el = document.getElementById('l-pass'), p = el ? el.value : '';
+  if (!p) return toast('اكتب كلمة السر');
+  authBusy = true; authErr = ''; render();
+  try {
+    await authMod.signInWithEmailAndPassword(authObj, authUser.email, p);
+    authBusy = false; authUnlocked = true; window.AUTH_STATE = 'in'; render();
+  } catch (e) {
+    authBusy = false; authErr = 'كلمة السر غلط'; render();
+  }
+}
 async function authLogout() {
   try { if (authMod && authObj) await authMod.signOut(authObj); } catch (e) { }
-  authForget(); authUser = null; window.AUTH_STATE = 'out'; render();
+  authForget(); authUser = null; authUnlocked = false; window.AUTH_STATE = 'out'; render();
 }
 
 async function authAddStaff() {
