@@ -291,6 +291,11 @@ function suppBalance(id) {
 /* ================= رسم عام ================= */
 function render() {
   const app = document.getElementById('app');
+  if (window.AUTH_STATE !== 'in') {
+    document.body.classList.add('no-nav');
+    app.innerHTML = (window.AUTH_STATE === 'checking') ? '<div style="padding:44px 18px;text-align:center;color:#64748b">جاري التحقق…</div>' : (typeof lockView === 'function' ? lockView() : '<div style="padding:44px 18px;text-align:center">البرنامج مقفول</div>');
+    return;
+  }
   if (!db) { document.body.classList.add('no-nav'); app.innerHTML = setupView(); return; }
   if (!me()) { document.body.classList.add('no-nav'); app.innerHTML = loginView(); return; }
   const v = ui.view;
@@ -727,6 +732,15 @@ function settingsView() {
   const u = me(), A = isAdmin();
   const logs = (db.log || []).slice(0, 12);
   return `
+  ${A ? `<div class="card">
+    <div class="card-head"><h3>حسابات الدخول</h3><span class="pill">للمسؤول</span></div>
+    <p class="note" style="margin-top:0">البرنامج مقفول بحساب. اعمل حساب لكل واحد هيستخدم البرنامج (اسم مستخدم وكلمة سر). مفيش تسجيل من برّه.</p>
+    <div class="field"><label>اسم المستخدم للموظف الجديد</label><input id="st-user" dir="ltr" placeholder="مثال: ahmed"></div>
+    <div class="field"><label>كلمة السر</label><input id="st-pass" type="password" dir="ltr" placeholder="6 حروف على الأقل"></div>
+    <button class="btn primary block" data-act="authAddStaff">إنشاء حساب</button>
+    <hr class="sep">
+    <button class="btn ghost block" data-act="authLogout">خروج من الحساب</button>
+  </div>` : ''}
   ${A ? `<div class="card">
     <div class="card-head"><h3>المزامنة بين الأجهزة</h3><span class="pill">${SYNC.on ? 'مفعّلة' : 'مقفولة'}</span></div>
     ${SYNC.on ? `
@@ -1232,6 +1246,11 @@ document.addEventListener('click', ev => {
       syncStop(); SYNC.on = false; SYNC.code = ''; syncSaveCfg(); render();
       break;
     }
+    case 'authLogin': { authLogin(); break; }
+    case 'authLogout': { authLogout(); break; }
+    case 'authSignup': { authSignup(); break; }
+    case 'authSetupToggle': { authSetup = !authSetup; authErr = ''; render(); break; }
+    case 'authAddStaff': { authAddStaff(); break; }
     case 'exportJson': {
       const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
@@ -1618,6 +1637,112 @@ setInterval(function () { if (SYNC.on && syncQueue.length && navigator.onLine !=
 syncLoadCfg();
 syncLoadQueue();
 if (SYNC.on) syncStart();
+
+</script>
+<script>
+/* ===== قفل البرنامج بحساب وكلمة سر (Firebase Auth — مجاني) ===== */
+window.AUTH_STATE = 'checking';
+const AUTH_MAIL = '@albatal.app';
+const AUTH_KEY = 'makzani_auth_ok';
+let authMod = null, authObj = null, authUser = null, authErr = '', authBusy = false, authSetup = false;
+
+function authEmail(u) { return String(u || '').trim().toLowerCase().replace(/\s+/g, '') + AUTH_MAIL; }
+function authSaved() { try { const r = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); return (r && r.u) ? r : null; } catch (e) { return null; } }
+function authRemember(u) { try { localStorage.setItem(AUTH_KEY, JSON.stringify({ u: u, t: Date.now() })); } catch (e) { } }
+function authForget() { try { localStorage.removeItem(AUTH_KEY); } catch (e) { } }
+
+function lockView() {
+  const err = authErr ? '<p class="note" style="color:#dc2626">' + esc(authErr) + '</p>' : '';
+  return `
+  <div style="min-height:100vh;display:grid;place-items:center;padding:18px">
+    <div class="card" style="max-width:380px;width:100%">
+      <div class="card-head"><h3>دخول البرنامج</h3></div>
+      <p class="note" style="margin-top:0">البرنامج مقفول. اكتب اسم المستخدم وكلمة السر اللي المسؤول أدّاهم لك.</p>
+      <div class="field"><label>اسم المستخدم</label><input id="l-user" dir="ltr" autocomplete="username" data-autofocus></div>
+      <div class="field"><label>كلمة السر</label><input id="l-pass" type="password" dir="ltr" autocomplete="current-password"></div>
+      ${err}
+      <button class="btn primary block" data-act="authLogin" ${authBusy ? 'disabled' : ''}>${authBusy ? 'جاري الدخول…' : 'دخول'}</button>
+      <hr class="sep">
+      ${authSetup ? `
+        <p class="note" style="margin-top:0">أول مرة فقط: اعمل حساب المسؤول (صاحب المخزن).</p>
+        <div class="field"><label>اسم المستخدم</label><input id="su-user" dir="ltr" placeholder="mina"></div>
+        <div class="field"><label>كلمة السر</label><input id="su-pass" type="password" dir="ltr"></div>
+        <div class="field"><label>تأكيد كلمة السر</label><input id="su-pass2" type="password" dir="ltr"></div>
+        <button class="btn primary block" data-act="authSignup">إنشاء الحساب</button>
+        <button class="btn ghost block" data-act="authSetupToggle">رجوع للدخول</button>
+      ` : `
+        <button class="btn ghost block" data-act="authSetupToggle">أول مرة؟ إنشاء حساب المسؤول</button>
+        <p class="note" style="margin-bottom:0">مفيش تسجيل من هنا. حسابات الموظفين بيعملها المسؤول من داخل البرنامج.</p>
+      `}
+    </div>
+  </div>`;
+}
+
+async function authBoot() {
+  try {
+    const appMod = await import('https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js');
+    authMod = await import('https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js');
+    const app = (appMod.getApps && appMod.getApps().length) ? appMod.getApp() : appMod.initializeApp(FB);
+    authObj = authMod.getAuth(app);
+    authMod.onAuthStateChanged(authObj, function (u) {
+      authUser = u || null;
+      if (u) { window.AUTH_STATE = 'in'; authRemember(u.email || ''); if (typeof SYNC !== 'undefined' && SYNC.on) { try { syncStart(); } catch (e) { } } }
+      else if (authSaved() && navigator.onLine === false) { window.AUTH_STATE = 'in'; }
+      else { window.AUTH_STATE = 'out'; }
+      render();
+    });
+  } catch (e) {
+    authErr = 'مش قادر أتأكد من الحساب: ' + String((e && e.message) || e);
+    window.AUTH_STATE = authSaved() ? 'in' : 'out';
+    render();
+  }
+}
+
+async function authLogin() {
+  const u = val('l-user'), p = document.getElementById('l-pass').value;
+  if (!u || !p) return toast('اكتب اسم المستخدم وكلمة السر');
+  authBusy = true; authErr = ''; render();
+  try { await authMod.signInWithEmailAndPassword(authObj, authEmail(u), p); authBusy = false; }
+  catch (e) { authBusy = false; authErr = 'اسم المستخدم أو كلمة السر غلط'; render(); }
+}
+
+async function authSignup() {
+  const u = val('su-user'), p1 = document.getElementById('su-pass').value, p2 = document.getElementById('su-pass2').value;
+  if (!u) return toast('اكتب اسم المستخدم');
+  if (!p1 || p1.length < 6) return toast('كلمة السر 6 حروف على الأقل');
+  if (p1 !== p2) return toast('كلمتين السر مش زي بعض');
+  authBusy = true; authErr = ''; render();
+  try {
+    await authMod.createUserWithEmailAndPassword(authObj, authEmail(u), p1);
+    authBusy = false; authSetup = false;
+  } catch (e) {
+    authBusy = false;
+    authErr = (String((e && e.code) || '') === 'auth/email-already-in-use') ? 'اسم المستخدم ده موجود بالفعل — سجّل دخول' : 'مش قادر أعمل الحساب: ' + String((e && e.message) || e);
+    render();
+  }
+}
+async function authLogout() {
+  try { if (authMod && authObj) await authMod.signOut(authObj); } catch (e) { }
+  authForget(); authUser = null; window.AUTH_STATE = 'out'; render();
+}
+
+async function authAddStaff() {
+  const u = val('st-user'), el = document.getElementById('st-pass'), p = el ? el.value : '';
+  if (!u || !p || p.length < 6) return toast('اكتب اسم المستخدم وكلمة سر 6 حروف على الأقل');
+  if (!authMod) return toast('محتاج نت مرة واحدة لإنشاء الحساب');
+  try {
+    const appMod = await import('https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js');
+    const nm = 'staffmaker';
+    const sec = (appMod.getApps && appMod.getApps().some(function (a) { return a.name === nm; })) ? appMod.getApp(nm) : appMod.initializeApp(FB, nm);
+    const a2 = authMod.getAuth(sec);
+    await authMod.createUserWithEmailAndPassword(a2, authEmail(u), p);
+    await authMod.signOut(a2);
+    toast('تم إنشاء حساب ' + u + ' — اكتب له اسم المستخدم وكلمة السر');
+    render();
+  } catch (e) { toast('مشكلة: ' + String((e && e.message) || e)); }
+}
+
+authBoot();
 
 </script>
 </body>
