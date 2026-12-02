@@ -1258,7 +1258,9 @@ document.addEventListener('click', async ev => {
       const c = (val('sj-code') || '').trim().toLowerCase();
       if (c.length < 16) return toast('الصق كود المزامنة كامل');
       SYNC.code = c; SYNC.on = true; syncSaveCfg();
-      if (!db) blank();
+      /* جهاز جديد: لو مفيش بيانات حقيقية عليه، نبدأ من نضيف قبل ما نستقبل بيانات المخزن */
+      if (db && !(db.items && db.items.length) && !(db.invoices && db.invoices.length)) { db = null; }
+      if (!db) { blank(); session = null; try { localStorage.removeItem(SKEY); } catch (e) { } }
       syncPrime(false); syncStart(); render();
       toast('جاري جلب البيانات…');
       setTimeout(function () {
