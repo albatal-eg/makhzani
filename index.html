@@ -342,6 +342,23 @@ function canView(v) {
   if (k === 'settings') return false;
   return can(k);
 }
+let askResolve = null;
+function askText(title, def) {
+  return new Promise(function (resolve) {
+    askResolve = resolve;
+    const d = document.createElement('div');
+    d.id = 'askbox';
+    d.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);display:grid;place-items:center;z-index:9999;padding:18px';
+    d.innerHTML = '<div class="card" style="max-width:340px;width:100%"><div class="card-head"><h3>' + esc(title) + '</h3></div>'
+      + '<div class="field"><input id="ask-input" value="' + esc(def || '') + '"></div>'
+      + '<div style="display:flex;gap:8px"><button class="btn primary" style="flex:1" data-act="askOk">موافق</button><button class="btn ghost" style="flex:1" data-act="askCancel">إلغاء</button></div></div>';
+    document.body.appendChild(d);
+    const i = document.getElementById('ask-input');
+    if (i) { i.focus(); try { i.select(); } catch (e) { } }
+  });
+}
+function askDone(v) { const d = document.getElementById('askbox'); if (d) d.remove(); const r = askResolve; askResolve = null; if (r) r(v); }
+
 function go(v) { if (!canView(v)) { toast('مش مسموح لك'); return; } ui.view = v; ui.q = ''; ui.err = ''; ui.msg = ''; render(); window.scrollTo(0, 0); }
 
 function topBar(v) {
@@ -376,6 +393,7 @@ function setupView() {
       <hr class="sep">
       <div class="field"><label>عندك كود مزامنة من جهاز تاني؟</label><input id="sj-code" dir="ltr" placeholder="الصق الكود هنا" style="font-family:monospace;text-align:center"></div>
       <button class="btn ghost block" data-act="syncJoinSetup">ربط الجهاز بالكود</button>
+      ${SYNC.on ? `<p class="note" id="sj-status" style="margin-top:8px">الحالة: ${esc(syncStatusText())}</p>` : ''}
       <p class="note" style="margin:10px 0 0">البيانات تُحفظ على هذا الجهاز فقط. تقدر تعمل نسخة احتياطية من الإعدادات في أي وقت.</p>
     </div>
   </div>`;
@@ -995,7 +1013,7 @@ function syncTotals() {
 }
 function val(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
 
-document.addEventListener('click', ev => {
+document.addEventListener('click', async ev => {
   const el = ev.target.closest('[data-act]');
   if (!el) return;
   const act = el.dataset.act, id = el.dataset.id, i = Number(el.dataset.i);
@@ -1065,7 +1083,7 @@ document.addEventListener('click', ev => {
     }
     case 'adjust': {
       const it = item(ui.itemId); if (!it) return;
-      const v = prompt('الرصيد الصحيح للصنف "' + it.name + '" (الحالي ' + it.qty + ')', String(it.qty));
+      const v = await askText('الرصيد الصحيح للصنف "' + it.name + '" (الحالي ' + it.qty + ')', String(it.qty));
       if (v === null) return;
       const nq = num(v), delta = Math.round((nq - it.qty) * 1000) / 1000;
       if (!delta) return;
@@ -1129,7 +1147,7 @@ document.addEventListener('click', ev => {
     case 'openInv': ui.lastInv = id; go('receipt'); break;
     case 'newPurchase': ui.pcart = []; ui.ppaid = ''; ui.psupp = ''; ui.q = ''; go('purchase'); break;
     case 'addSupplier': {
-      const n = prompt('اسم المورد'); if (!n) return;
+      const n = await askText('اسم المورد'); if (!n) return;
       const s = { id: uid('sp'), name: n.trim() }; db.suppliers.push(s); persist(); ui.psupp = s.id; render(); toast('تمت إضافة المورد');
       break;
     }
@@ -1163,7 +1181,7 @@ document.addEventListener('click', ev => {
       if (!isAdmin()) return toast('للمدير بس');
       const p = ui.party || {};
       if (p.type === 'customer') {
-        const nn = prompt('الاسم الجديد للعميل', p.name);
+        const nn = await askText('الاسم الجديد للعميل', p.name);
         if (!nn || !nn.trim()) return;
         const old = p.name, nu = nn.trim();
         db.invoices.forEach(i => { if ((i.customer || 'عميل نقدي') === old) i.customer = nu; });
@@ -1172,7 +1190,7 @@ document.addEventListener('click', ev => {
         persist(); toast('تم تعديل الاسم'); render();
       } else {
         const sp = supp(p.id); if (!sp) return;
-        const nn = prompt('الاسم الجديد للمورد', sp.name);
+        const nn = await askText('الاسم الجديد للمورد', sp.name);
         if (!nn || !nn.trim()) return;
         log('تعديل اسم مورد', sp.name + ' ← ' + nn.trim());
         sp.name = nn.trim(); persist(); toast('تم تعديل الاسم'); render();
@@ -1196,7 +1214,7 @@ document.addEventListener('click', ev => {
       const isC = p.type === 'customer';
       const bal = isC ? custBalance(p.name) : suppBalance(p.id);
       if (bal <= 0.01) return toast('الحساب مسدد بالكامل');
-      const v = prompt((isC ? 'المبلغ المحصَّل' : 'المبلغ المسدَّد') + ' (المتبقي ' + money(bal) + ' ج.م)', String(Math.round(bal)));
+      const v = await askText((isC ? 'المبلغ المحصَّل' : 'المبلغ المسدَّد') + ' (المتبقي ' + money(bal) + ' ج.م)', String(Math.round(bal)));
       if (v === null) return;
       const amt = Math.min(num(v), bal);
       if (amt <= 0) return;
@@ -1245,8 +1263,13 @@ document.addEventListener('click', ev => {
       toast('جاري جلب البيانات…');
       setTimeout(function () {
         if (!db || !db.users || !db.users.length) {
-          db = null; SYNC.on = false; SYNC.code = ''; syncSaveCfg(); syncStop(); render();
-          toast('الكود مش صح أو مفيش اتصال بالنت');
+          if (SYNC.status === 'error' || SYNC.status === 'noconfig') {
+            db = null; SYNC.on = false; SYNC.code = ''; syncSaveCfg(); syncStop(); render();
+            toast('مش عارف أوصل للسيرفر: ' + (SYNC.err || 'اتأكد من النت'));
+          } else {
+            toast('لسه بجيب البيانات… استنى شوية');
+            render();
+          }
         }
       }, 25000);
       break;
@@ -1282,6 +1305,8 @@ document.addEventListener('click', ev => {
     case 'toggleLockAlways': { setLockAlways(!lockAlways()); render(); break; }
     case 'authSetupToggle': { authSetup = !authSetup; authErr = ''; render(); break; }
     case 'authAddStaff': { authAddStaff(); break; }
+    case 'askOk': { const ai = document.getElementById('ask-input'); askDone(ai ? ai.value : ''); break; }
+    case 'askCancel': { askDone(null); break; }
     case 'permToggle': {
       if (!isAdmin()) return toast('للمدير بس');
       const pu = (db.users || []).find(x => x.id === id); if (!pu) return;
