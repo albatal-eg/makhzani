@@ -363,7 +363,9 @@ function setupView() {
       <div class="field"><label>اسمك</label><input id="s-name" placeholder="اسم صاحب المخزن"></div>
       <div class="field"><label>رقم سري من 4 أرقام</label><input id="s-pin" inputmode="numeric" maxlength="4" placeholder="••••"></div>
       <button class="btn primary block" data-act="setup">ابدأ</button>
-      <button class="btn ghost block" style="margin-top:8px" data-act="syncJoinSetup">عندي كود مزامنة من جهاز تاني</button>
+      <hr class="sep">
+      <div class="field"><label>عندك كود مزامنة من جهاز تاني؟</label><input id="sj-code" dir="ltr" placeholder="الصق الكود هنا" style="font-family:monospace;text-align:center"></div>
+      <button class="btn ghost block" data-act="syncJoinSetup">ربط الجهاز بالكود</button>
       <p class="note" style="margin:10px 0 0">البيانات تُحفظ على هذا الجهاز فقط. تقدر تعمل نسخة احتياطية من الإعدادات في أي وقت.</p>
     </div>
   </div>`;
@@ -1214,8 +1216,8 @@ document.addEventListener('click', ev => {
       break;
     }
     case 'syncJoinSetup': {
-      const c = (prompt('الصق كود المزامنة اللي ظهر على الجهاز التاني') || '').trim().toLowerCase();
-      if (c.length < 16) return toast('الكود قصير — انسخه كامل');
+      const c = (val('sj-code') || '').trim().toLowerCase();
+      if (c.length < 16) return toast('الصق كود المزامنة كامل');
       SYNC.code = c; SYNC.on = true; syncSaveCfg();
       if (!db) blank();
       syncPrime(false); syncStart(); render();
@@ -1225,7 +1227,7 @@ document.addEventListener('click', ev => {
           db = null; SYNC.on = false; SYNC.code = ''; syncSaveCfg(); syncStop(); render();
           toast('الكود مش صح أو مفيش اتصال بالنت');
         }
-      }, 15000);
+      }, 25000);
       break;
     }
     case 'syncNew': {
