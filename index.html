@@ -296,6 +296,7 @@ function render() {
     app.innerHTML = (window.AUTH_STATE === 'checking') ? '<div style="padding:44px 18px;text-align:center;color:#64748b">جاري التحقق…</div>' : (typeof lockView === 'function' ? lockView() : '<div style="padding:44px 18px;text-align:center">البرنامج مقفول</div>');
     return;
   }
+  if (db && typeof autoSession === 'function') { try { autoSession(); } catch (e) { } }
   if (!db) { document.body.classList.add('no-nav'); app.innerHTML = setupView(); return; }
   if (!me()) { document.body.classList.add('no-nav'); app.innerHTML = loginView(); return; }
   const v = ui.view;
@@ -332,7 +333,16 @@ function applyPaper() {
   el.textContent = css;
 }
 function draw(keep) { const y = keep ? window.scrollY : 0; render(); window.scrollTo(0, y); }
-function go(v) { ui.view = v; ui.q = ''; ui.err = ''; ui.msg = ''; render(); window.scrollTo(0, 0); }
+const VIEW_PERM = { items: 'items', item: 'items', sale: 'sale', receipt: 'sale', purchases: 'purchase', purchase: 'purchase', reports: 'reports', printlist: 'reports', accounts: 'accounts', party: 'accounts', settings: 'settings' };
+function can(k) { const u = me(); if (!u) return false; if (u.role === 'admin') return true; const p = u.perms || {}; return !!p[k]; }
+function canView(v) {
+  if (!db) return true;
+  const u = me(); if (!u || u.role === 'admin') return true;
+  const k = VIEW_PERM[v]; if (!k) return true;
+  if (k === 'settings') return false;
+  return can(k);
+}
+function go(v) { if (!canView(v)) { toast('مش مسموح لك'); return; } ui.view = v; ui.q = ''; ui.err = ''; ui.msg = ''; render(); window.scrollTo(0, 0); }
 
 function topBar(v) {
   const u = me();
@@ -349,7 +359,7 @@ function topBar(v) {
   </div></header>`;
 }
 function navBar(active) {
-  const t = [['home', 'الرئيسية', 'home'], ['items', 'الأصناف', 'box'], ['sale', 'بيع', 'cart'], ['accounts', 'الحسابات', 'user'], ['reports', 'التقارير', 'chart']];
+  const t = [['home', 'الرئيسية', 'home'], ['items', 'الأصناف', 'box'], ['sale', 'بيع', 'cart'], ['accounts', 'الحسابات', 'user'], ['reports', 'التقارير', 'chart']].filter(function (x) { return canView(x[0]); });
   return `<nav class="nav">${t.map(([v, label, ic]) => `<button data-act="go" data-v="${v}" class="${active === v ? 'active' : ''}">${ICON[ic]}<span>${label}</span></button>`).join('')}</nav>`;
 }
 
@@ -735,6 +745,17 @@ function settingsView() {
   const u = me(), A = isAdmin();
   const logs = (db.log || []).slice(0, 12);
   return `
+  ${A ? `<div class="card">
+    <div class="card-head"><h3>صلاحيات الموظفين</h3><span class="pill">للمسؤول</span></div>
+    <p class="note" style="margin-top:0">اضغط على الصلاحية عشان تفتحها أو تقفلها لكل موظف. المدير عنده كل الصلاحيات دايماً.</p>
+    ${(db.users || []).filter(u => u.role !== 'admin').map(u => `
+      <div style="border-bottom:1px solid var(--line);padding:8px 0">
+        <div><b>${esc(u.name)}</b> ${u.username ? `<span class="pill">${esc(u.username)}</span>` : ''}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+          ${[['sale', 'بيع'], ['purchase', 'مشتريات'], ['items', 'أصناف'], ['reports', 'تقارير'], ['accounts', 'حسابات']].map(([k, l]) => `<button class="btn ${(u.perms && u.perms[k]) ? 'primary' : 'ghost'}" style="padding:6px 10px;font-size:13px" data-act="permToggle" data-id="${u.id}" data-perm="${k}">${l}</button>`).join('')}
+        </div>
+      </div>`).join('') || '<p class="note">مفيش موظفين لسه — اعمل حساب من الكارت اللي تحت.</p>'}
+  </div>` : ''}
   ${A ? `<div class="card">
     <div class="card-head"><h3>حسابات الدخول</h3><span class="pill">للمسؤول</span></div>
     <p class="note" style="margin-top:0">البرنامج مقفول بحساب. اعمل حساب لكل واحد هيستخدم البرنامج (اسم مستخدم وكلمة سر). مفيش تسجيل من برّه.</p>
@@ -1261,6 +1282,12 @@ document.addEventListener('click', ev => {
     case 'toggleLockAlways': { setLockAlways(!lockAlways()); render(); break; }
     case 'authSetupToggle': { authSetup = !authSetup; authErr = ''; render(); break; }
     case 'authAddStaff': { authAddStaff(); break; }
+    case 'permToggle': {
+      if (!isAdmin()) return toast('للمدير بس');
+      const pu = (db.users || []).find(x => x.id === id); if (!pu) return;
+      pu.perms = pu.perms || {}; pu.perms[el.dataset.perm] = !pu.perms[el.dataset.perm];
+      persist(); render(); break;
+    }
     case 'exportJson': {
       const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
@@ -1730,6 +1757,22 @@ async function authBoot() {
   }
 }
 
+function authUsername() { const e = (authUser && authUser.email) ? String(authUser.email) : ''; const i = e.indexOf(AUTH_MAIL); return i > 0 ? e.slice(0, i).toLowerCase() : ''; }
+function autoSession() {
+  if (!db || !db.users) return false;
+  const un = authUsername(); if (!un) return false;
+  let u = db.users.find(x => String(x.username || '').toLowerCase() === un);
+  if (!u) {
+    const cur = db.users.find(x => x.id === session);
+    if (cur && cur.role === 'admin') { cur.username = un; try { persist(); } catch (e) { } return true; }
+    if (typeof SYNC === 'undefined' || !SYNC.on || !SYNC.code) return false;
+    u = { id: uid('u'), name: un, username: un, pin: '', role: 'staff', perms: { sale: true, purchase: false, items: false, reports: false, accounts: false } };
+    db.users.push(u);
+    try { persist(); } catch (e) { }
+  }
+  if (session !== u.id) { session = u.id; try { localStorage.setItem(SKEY, session); } catch (e) { } }
+  return true;
+}
 async function authLogin() {
   const u = val('l-user'), p = document.getElementById('l-pass').value;
   if (!u || !p) return toast('اكتب اسم المستخدم وكلمة السر');
@@ -1780,6 +1823,11 @@ async function authAddStaff() {
     const a2 = authMod.getAuth(sec);
     await authMod.createUserWithEmailAndPassword(a2, authEmail(u), p);
     await authMod.signOut(a2);
+    const un = String(u).trim().toLowerCase();
+    if (db && db.users && !db.users.some(x => String(x.username || '').toLowerCase() === un)) {
+      db.users.push({ id: uid('u'), name: String(u).trim(), username: un, pin: '', role: 'staff', perms: { sale: true, purchase: false, items: false, reports: false, accounts: false } });
+      persist();
+    }
     toast('تم إنشاء حساب ' + u + ' — اكتب له اسم المستخدم وكلمة السر');
     render();
   } catch (e) { toast('مشكلة: ' + String((e && e.message) || e)); }
