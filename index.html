@@ -1285,7 +1285,9 @@ document.addEventListener('click', async ev => {
       if (!isAdmin()) return toast('للمدير بس');
       const c = (val('sync-code') || '').trim().toLowerCase();
       if (c.length < 16) return toast('الكود قصير — انسخه كامل');
-      SYNC.code = c; SYNC.on = true; syncSaveCfg(); syncPrime(false); syncStart(); toast('جاري الربط…'); render();
+      SYNC.code = c; SYNC.on = true; syncSaveCfg();
+      if (!(db.items && db.items.length) && !(db.invoices && db.invoices.length)) { db = null; blank(); session = null; try { localStorage.removeItem(SKEY); } catch (e) { } }
+      syncPrime(false); syncStart(); toast('جاري الربط…'); render();
       break;
     }
     case 'syncCopy': {
@@ -1312,7 +1314,7 @@ document.addEventListener('click', async ev => {
     case 'permToggle': {
       if (!isAdmin()) return toast('للمدير بس');
       const pu = (db.users || []).find(x => x.id === id); if (!pu) return;
-      pu.perms = pu.perms || {}; pu.perms[el.dataset.perm] = !pu.perms[el.dataset.perm];
+      pu.perms = pu.perms || {}; pu.perms[el.dataset.perm] = !pu.perms[el.dataset.perm]; pu.adm = Date.now();
       persist(); render(); break;
     }
     case 'exportJson': {
@@ -1529,6 +1531,21 @@ function syncApply(rec) {
         if (isFinite(abs)) base.qty = Math.round(abs * 1000) / 1000;
         if (i >= 0) arr[i] = Object.assign({}, arr[i], base); else arr.push(base);
         syncKnown[k] = true;
+      } else if (rec.c === 'users') {
+        let ui2 = i;
+        const un2 = String((rec.data || {}).username || '').toLowerCase();
+        if (ui2 < 0 && un2) ui2 = arr.findIndex(r => String(r.username || '').toLowerCase() === un2);
+        if (ui2 < 0) arr.push(rec.data);
+        else {
+          const cur = arr[ui2], curAdm = Number(cur.adm || 0), inAdm = Number((rec.data || {}).adm || 0);
+          if (inAdm > 0 && inAdm >= curAdm) {
+            const oldId = cur.id;
+            arr[ui2] = Object.assign({}, rec.data);
+            if (session === oldId && rec.data.id && rec.data.id !== oldId) { session = rec.data.id; try { localStorage.setItem(SKEY, session); } catch (e) { } }
+          } else {
+            arr[ui2] = Object.assign({}, rec.data, { id: cur.id, name: cur.name, role: cur.role, perms: cur.perms, adm: cur.adm });
+          }
+        }
       } else if (i >= 0) arr[i] = rec.data; else arr.push(rec.data);
     }
     const cur2 = (db[rec.c] || []).find ? (db[rec.c] || []).find(r => r.id === rec.id) : null;
@@ -1785,6 +1802,8 @@ async function authBoot() {
 }
 
 function authUsername() { const e = (authUser && authUser.email) ? String(authUser.email) : ''; const i = e.indexOf(AUTH_MAIL); return i > 0 ? e.slice(0, i).toLowerCase() : ''; }
+function staffId(un) { return 'u_' + String(un || '').trim().toLowerCase(); }
+let asWait = 0;
 function autoSession() {
   if (!db || !db.users) return false;
   const un = authUsername(); if (!un) return false;
@@ -1792,8 +1811,14 @@ function autoSession() {
   if (!u) {
     const cur = db.users.find(x => x.id === session);
     if (cur && cur.role === 'admin') { cur.username = un; try { persist(); } catch (e) { } return true; }
-    if (typeof SYNC === 'undefined' || !SYNC.on || !SYNC.code) return false;
-    u = { id: uid('u'), name: un, username: un, pin: '', role: 'staff', perms: { sale: true, purchase: false, items: false, reports: false, accounts: false } };
+    const syncOn = (typeof SYNC !== 'undefined' && SYNC.on && SYNC.code);
+    if (syncOn && !syncReady && SYNC.status !== 'error') {
+      /* استنى أول سحب من السيرفر عشان نلاقي سجل الموظف اللي المدير عمله */
+      if (!asWait) asWait = Date.now();
+      if (Date.now() - asWait < 8000) return false;
+    }
+    asWait = 0;
+    u = { id: staffId(un), name: un, username: un, pin: '', role: 'staff', perms: { sale: true, purchase: false, items: false, reports: false, accounts: false } };
     db.users.push(u);
     try { persist(); } catch (e) { }
   }
@@ -1852,7 +1877,7 @@ async function authAddStaff() {
     await authMod.signOut(a2);
     const un = String(u).trim().toLowerCase();
     if (db && db.users && !db.users.some(x => String(x.username || '').toLowerCase() === un)) {
-      db.users.push({ id: uid('u'), name: String(u).trim(), username: un, pin: '', role: 'staff', perms: { sale: true, purchase: false, items: false, reports: false, accounts: false } });
+      db.users.push({ id: staffId(un), name: String(u).trim(), username: un, pin: '', role: 'staff', adm: Date.now(), perms: { sale: true, purchase: false, items: false, reports: false, accounts: false } });
       persist();
     }
     toast('تم إنشاء حساب ' + u + ' — اكتب له اسم المستخدم وكلمة السر');
